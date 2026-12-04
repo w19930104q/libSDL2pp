@@ -26,30 +26,39 @@
 
 namespace SDL2pp {
 
+struct AudioDevice::CallbackState {
+	AudioCallback callback;
+
+	explicit CallbackState(AudioCallback&& callback_) : callback(std::move(callback_)) {
+	}
+};
+
 void AudioDevice::SDLCallback(void *userdata, Uint8* stream, int len) {
-	AudioDevice* audiodevice = static_cast<AudioDevice*>(userdata);
-	audiodevice->callback_(stream, len);
+	CallbackState* state = static_cast<CallbackState*>(userdata);
+	state->callback(stream, len);
 }
 
 AudioDevice::AudioDevice(const Optional<std::string>& device, bool iscapture, const AudioSpec& spec, AudioDevice::AudioCallback&& callback) {
+	callback_state_ = std::make_unique<CallbackState>(std::move(callback));
+
 	SDL_AudioSpec spec_with_callback = *spec.Get();
-	if (callback) {
+	if (callback_state_->callback) {
 		spec_with_callback.callback = SDLCallback;
-		spec_with_callback.userdata = static_cast<void*>(this);
+		spec_with_callback.userdata = static_cast<void*>(callback_state_.get());
 	}
 	SDL_AudioSpec obtained;
 
 	if ((device_id_ = SDL_OpenAudioDevice(device ? device->c_str() : nullptr, iscapture ? 1 : 0, &spec_with_callback, &obtained, 0)) == 0)
 		throw Exception("SDL_OpenAudioDevice");
-
-	callback_ = std::move(callback);
 }
 
 AudioDevice::AudioDevice(const Optional<std::string>& device, bool iscapture, AudioSpec& spec, int allowed_changes, AudioDevice::AudioCallback&& callback) {
+	callback_state_ = std::make_unique<CallbackState>(std::move(callback));
+
 	SDL_AudioSpec spec_with_callback = *spec.Get();
-	if (callback) {
+	if (callback_state_->callback) {
 		spec_with_callback.callback = SDLCallback;
-		spec_with_callback.userdata = static_cast<void*>(this);
+		spec_with_callback.userdata = static_cast<void*>(callback_state_.get());
 	}
 	SDL_AudioSpec obtained;
 
@@ -57,8 +66,6 @@ AudioDevice::AudioDevice(const Optional<std::string>& device, bool iscapture, Au
 		throw Exception("SDL_OpenAudioDevice");
 
 	spec.MergeChanges(obtained);
-
-	callback_ = std::move(callback);
 }
 
 AudioDevice::~AudioDevice() {
@@ -66,7 +73,7 @@ AudioDevice::~AudioDevice() {
 		SDL_CloseAudioDevice(device_id_);
 }
 
-AudioDevice::AudioDevice(AudioDevice&& other) noexcept : device_id_(other.device_id_), callback_(std::move(other.callback_)) {
+AudioDevice::AudioDevice(AudioDevice&& other) noexcept : device_id_(other.device_id_), callback_state_(std::move(other.callback_state_)) {
 	other.device_id_ = 0;
 }
 
@@ -74,11 +81,13 @@ AudioDevice& AudioDevice::operator=(AudioDevice&& other) noexcept {
 	if (&other == this)
 		return *this;
 
-	if (device_id_)
+	if (device_id_) {
+		LockHandle lock = Lock();
 		SDL_CloseAudioDevice(device_id_);
+	}
 
 	device_id_ = other.device_id_;
-	callback_ = std::move(other.callback_);
+	callback_state_ = std::move(other.callback_state_);
 	other.device_id_ = 0;
 
 	return *this;
@@ -101,7 +110,7 @@ AudioDevice& AudioDevice::ChangeCallback(AudioDevice::AudioCallback&& callback) 
 	// make sure callback is not called while it's being replaced
 	LockHandle lock = Lock();
 
-	callback_ = std::move(callback);
+	callback_state_->callback = std::move(callback);
 
 	return *this;
 }
@@ -124,6 +133,10 @@ AudioDevice& AudioDevice::ClearQueuedAudio() {
 
 Uint32 AudioDevice::GetQueuedAudioSize() const {
 	return SDL_GetQueuedAudioSize(device_id_);
+}
+
+Uint32 AudioDevice::DequeueAudio(void* data, Uint32 len) {
+	return SDL_DequeueAudio(device_id_, data, len);
 }
 #endif
 

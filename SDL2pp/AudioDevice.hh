@@ -23,6 +23,7 @@
 #define SDL2PP_AUDIODEVICE_HH
 
 #include <functional>
+#include <memory>
 #include <string>
 
 #include <SDL_audio.h>
@@ -164,15 +165,17 @@ public:
 	typedef std::function<void(Uint8* stream, int len)> AudioCallback; ///< Function type for audio callback
 
 private:
+	struct CallbackState;
+
 	SDL_AudioDeviceID device_id_; ///< SDL2 device id
-	AudioCallback callback_;      ///< Callback used to feed audio data to the device
+	std::unique_ptr<CallbackState> callback_state_; ///< State passed to SDL audio callback
 
 private:
 	////////////////////////////////////////////////////////////
 	/// \brief Static wrapper for audio callback
 	///
-	/// This only extracts this from userdata and
-	/// runs real this->callback_
+	/// This only extracts callback state from userdata and
+	/// runs the callback stored there
 	///
 	////////////////////////////////////////////////////////////
 	static void SDLCallback(void *userdata, Uint8* stream, int len);
@@ -341,6 +344,19 @@ public:
 	///
 	////////////////////////////////////////////////////////////
 	Uint32 GetQueuedAudioSize() const;
+
+	////////////////////////////////////////////////////////////
+	/// \brief Dequeue captured audio from a non-callback capture device
+	///
+	/// \param[out] data Buffer to receive captured audio
+	/// \param[in] len Number of bytes to dequeue
+	///
+	/// \returns Number of bytes actually dequeued
+	///
+	/// \see http://wiki.libsdl.org/SDL_DequeueAudio
+	///
+	////////////////////////////////////////////////////////////
+	Uint32 DequeueAudio(void* data, Uint32 len);
 #endif
 };
 
