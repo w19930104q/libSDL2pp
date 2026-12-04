@@ -53,6 +53,12 @@ foreach(TEST ${CLI_TESTS})
 	add_test(${TEST} ${TEST})
 endforeach()
 
+# Deterministic battle-sound lifecycle checks use scripted backend events and
+# do not require an audio device or SDL_mixer.
+add_executable(test_battle_sound test_battle_sound.cc)
+target_include_directories(test_battle_sound PRIVATE ${PROJECT_SOURCE_DIR})
+add_test(NAME test_battle_sound COMMAND test_battle_sound)
+
 foreach(TEST ${LIVE_TESTS})
 	add_executable(${TEST} ${TEST}.cc)
 	target_link_libraries(${TEST} SDL2pp::SDL2pp)

@@ -102,6 +102,7 @@ set(LIBRARY_SOURCES
 )
 
 set(LIBRARY_HEADERS
+	SDL2pp/BattleSoundPlayer.hh
 	SDL2pp/AudioDevice.hh
 	SDL2pp/AudioSpec.hh
 	SDL2pp/Color.hh
@@ -160,6 +161,7 @@ if(SDL2PP_WITH_MIXER)
 		SDL2pp/Mixer.hh
 		SDL2pp/Music.hh
 		SDL2pp/SDLMixer.hh
+		SDL2pp/BattleSoundMixer.hh
 	)
 endif()
 

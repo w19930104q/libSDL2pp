@@ -44,6 +44,7 @@
 #include <SDL2pp/AudioDevice.hh>
 #include <SDL2pp/AudioSpec.hh>
 #include <SDL2pp/Wav.hh>
+#include <SDL2pp/BattleSoundPlayer.hh>
 
 ////////////////////////////////////////////////////////////
 /// \defgroup graphics Graphics
@@ -129,6 +130,7 @@
 #	include <SDL2pp/Mixer.hh>
 #	include <SDL2pp/Music.hh>
 #	include <SDL2pp/SDLMixer.hh>
+#	include <SDL2pp/BattleSoundMixer.hh>
 #endif
 
 #endif
