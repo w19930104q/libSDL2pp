@@ -22,10 +22,18 @@
 #include <utility>
 #include <algorithm>
 #include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <vector>
 
 #include <SDL2pp/Config.hh>
 
 #include <SDL_render.h>
+#include <SDL_error.h>
+#include <SDL_pixels.h>
+#include <SDL_surface.h>
 #ifdef SDL2PP_WITH_IMAGE
 #	include <SDL_image.h>
 #endif
@@ -41,6 +49,94 @@
 #endif
 
 namespace SDL2pp {
+
+namespace {
+
+Rect ValidateTextureBlockRect(const Texture& texture, const Optional<Rect>& rect) {
+	Rect block = rect ? *rect : Rect(0, 0, texture.GetWidth(), texture.GetHeight());
+
+	if (block.x < 0 || block.y < 0 || block.w <= 0 || block.h <= 0) {
+		SDL_InvalidParamError("rect");
+		throw Exception("Texture::Update");
+	}
+
+	const int texture_width = texture.GetWidth();
+	const int texture_height = texture.GetHeight();
+
+	if (static_cast<int64_t>(block.x) + block.w > texture_width ||
+	    static_cast<int64_t>(block.y) + block.h > texture_height) {
+		SDL_SetError("Texture update rectangle (%d, %d, %d, %d) is outside texture (%d, %d)",
+		             block.x, block.y, block.w, block.h, texture_width, texture_height);
+		throw Exception("Texture::Update");
+	}
+
+	return block;
+}
+
+bool IsPackedYUVFormat(Uint32 format) {
+	return format == SDL_PIXELFORMAT_YUY2 ||
+	       format == SDL_PIXELFORMAT_UYVY ||
+	       format == SDL_PIXELFORMAT_YVYU;
+}
+
+bool IsPlanarYUVFormat(Uint32 format) {
+	return format == SDL_PIXELFORMAT_YV12 ||
+	       format == SDL_PIXELFORMAT_IYUV ||
+	       format == SDL_PIXELFORMAT_NV12 ||
+	       format == SDL_PIXELFORMAT_NV21;
+}
+
+int ValidatePixelFormat(Uint32 format, const char* parameter_name, bool allow_planar_yuv) {
+	if (format == SDL_PIXELFORMAT_UNKNOWN) {
+		SDL_InvalidParamError(parameter_name);
+		throw Exception("Texture::Update");
+	}
+
+	if (!allow_planar_yuv && IsPlanarYUVFormat(format)) {
+		SDL_SetError("Planar YUV texture format %u requires SDL_UpdateYUVTexture/SDL_UpdateNVTexture",
+		             static_cast<unsigned>(format));
+		throw Exception("Texture::Update");
+	}
+
+	const int bytes_per_pixel = SDL_BYTESPERPIXEL(format);
+	if (bytes_per_pixel <= 0 || bytes_per_pixel > 8) {
+		SDL_InvalidParamError(parameter_name);
+		throw Exception("Texture::Update");
+	}
+
+	return bytes_per_pixel;
+}
+
+int ValidateSourcePitch(int pitch, int width, int bytes_per_pixel) {
+	if (pitch <= 0) {
+		SDL_InvalidParamError("source_pitch");
+		throw Exception("Texture::Update");
+	}
+
+	const uint64_t minimum_pitch = static_cast<uint64_t>(width) * static_cast<unsigned>(bytes_per_pixel);
+	if (static_cast<uint64_t>(pitch) < minimum_pitch) {
+		SDL_SetError("Source pitch %d is smaller than row size %llu for format with %d bytes per pixel",
+		             pitch, static_cast<unsigned long long>(minimum_pitch), bytes_per_pixel);
+		throw Exception("Texture::Update");
+	}
+
+	return pitch;
+}
+
+size_t CalculateBlockBufferSize(int width, int height, int bytes_per_pixel) {
+	const uint64_t size = static_cast<uint64_t>(width) *
+	                      static_cast<uint64_t>(height) *
+	                      static_cast<unsigned>(bytes_per_pixel);
+
+	if (size > std::numeric_limits<size_t>::max()) {
+		SDL_OutOfMemory();
+		throw Exception("Texture::Update");
+	}
+
+	return static_cast<size_t>(size);
+}
+
+} // namespace
 
 Texture::Texture(SDL_Texture* texture) : texture_(texture) {
 	assert(texture);
@@ -95,6 +191,88 @@ Texture& Texture::Update(const Optional<Rect>& rect, const void* pixels, int pit
 	if (SDL_UpdateTexture(texture_, rect ? &*rect : nullptr, pixels, pitch) != 0)
 		throw Exception("SDL_UpdateTexture");
 	return *this;
+}
+
+Texture& Texture::Update(const Optional<Rect>& rect, Uint32 source_format, const void* pixels, int source_pitch) {
+	if (pixels == nullptr) {
+		SDL_InvalidParamError("pixels");
+		throw Exception("Texture::Update");
+	}
+
+	const Rect block = ValidateTextureBlockRect(*this, rect);
+	const Uint32 target_format = GetFormat();
+
+	const int source_bytes_per_pixel = ValidatePixelFormat(source_format, "source_format", true);
+	const int target_bytes_per_pixel = ValidatePixelFormat(target_format, "texture format", false);
+
+	ValidateSourcePitch(source_pitch, block.w, source_bytes_per_pixel);
+
+	if ((IsPackedYUVFormat(source_format) || IsPlanarYUVFormat(source_format)) && (block.w % 2 != 0)) {
+		SDL_SetError("YUV source block width must be even for 4:2:2/4:2:0 formats");
+		throw Exception("Texture::Update");
+	}
+	if ((IsPackedYUVFormat(target_format) || IsPlanarYUVFormat(target_format)) && (block.w % 2 != 0)) {
+		SDL_SetError("YUV texture block width must be even");
+		throw Exception("Texture::Update");
+	}
+
+	// The original path must remain byte-for-byte behavior when no conversion
+	// is needed. This also preserves RGBA passthrough for matching formats.
+	if (source_format == target_format)
+		return Update(rect, pixels, source_pitch);
+
+	const int target_row_bytes = block.w * target_bytes_per_pixel;
+	const size_t staging_size = CalculateBlockBufferSize(block.w, block.h, target_bytes_per_pixel);
+	std::vector<unsigned char> staging(staging_size);
+
+	if (SDL_ConvertPixels(block.w, block.h, source_format, pixels, source_pitch,
+	                      target_format, staging.data(), target_row_bytes) != 0)
+		throw Exception("SDL_ConvertPixels");
+
+	const int access = GetAccess();
+
+	if (access == SDL_TEXTUREACCESS_STREAMING) {
+		// Convert and validate before taking the lock. The staging buffer is
+		// complete, so a failed conversion never reaches texture memory.
+		Optional<Rect> lock_rect = block;
+		LockHandle lock = Lock(lock_rect);
+
+		const int target_pitch = lock.GetPitch();
+		if (target_pitch <= 0 || target_pitch < target_row_bytes) {
+			SDL_SetError("SDL_LockTexture returned invalid target pitch %d (row size %d)",
+			             target_pitch, target_row_bytes);
+			throw Exception("Texture::Update");
+		}
+
+		unsigned char* destination = static_cast<unsigned char*>(lock.GetPixels());
+		for (int y = 0; y < block.h; ++y) {
+			std::memcpy(destination + static_cast<size_t>(y) * static_cast<unsigned>(target_pitch),
+			            staging.data() + static_cast<size_t>(y) * static_cast<unsigned>(target_row_bytes),
+			            static_cast<size_t>(target_row_bytes));
+		}
+
+		// Explicit release makes the upload and lock-state recovery visible
+		// before the method returns; the destructor is a no-op afterwards.
+		lock.Unlock();
+	} else {
+		// Static and render-target textures keep using the established
+		// SDL_UpdateTexture path. SDL applies the texture's internal pitch.
+		Update(Optional<Rect>(block), staging.data(), target_row_bytes);
+	}
+
+	return *this;
+}
+
+Texture& Texture::UpdateBlock(const Optional<Rect>& rect, Uint32 source_format, const void* pixels, int source_pitch) {
+	return Update(rect, source_format, pixels, source_pitch);
+}
+
+Texture& Texture::Update(const Optional<Rect>& rect, const void* pixels, int source_pitch, Uint32 source_format) {
+	return Update(rect, source_format, pixels, source_pitch);
+}
+
+Texture& Texture::UpdateBlock(const Optional<Rect>& rect, const void* pixels, int source_pitch, Uint32 source_format) {
+	return Update(rect, source_format, pixels, source_pitch);
 }
 
 Texture& Texture::Update(const Optional<Rect>& rect, Surface& surface) {

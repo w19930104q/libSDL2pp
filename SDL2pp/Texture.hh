@@ -183,6 +183,24 @@ public:
 		///
 		////////////////////////////////////////////////////////////
 		int GetPitch() const;
+
+		////////////////////////////////////////////////////////////
+		/// \brief Release the lock and upload locked pixels
+		///
+		/// This method is idempotent. It is called automatically by
+		/// the destructor; calling it explicitly allows the lock state
+		/// to be released before the handle leaves its scope.
+		///
+		////////////////////////////////////////////////////////////
+		void Unlock() noexcept;
+
+		////////////////////////////////////////////////////////////
+		/// \brief Check whether this handle currently owns a texture lock
+		///
+		/// \returns True if the lock is still held
+		///
+		////////////////////////////////////////////////////////////
+		bool IsLocked() const noexcept;
 	};
 
 public:
@@ -314,6 +332,105 @@ public:
 	///
 	////////////////////////////////////////////////////////////
 	Texture& Update(const Optional<Rect>& rect, const void* pixels, int pitch);
+
+	////////////////////////////////////////////////////////////
+	/// \brief Update a texture rectangle from pixels in an explicit format
+	///
+	/// Unlike Update(const Optional<Rect>&, const void*, int), the source
+	/// pixels do not have to use the texture format. The block is converted
+	/// to the texture format in temporary storage before the texture is
+	/// modified. Source pitch is the stride of the source block, while the
+	/// destination write uses the texture/lock pitch.
+	///
+	/// If rectangle, pitch, pointer or source format validation fails, or
+	/// pixel conversion fails, no texture pixels are modified. For streaming
+	/// textures the converted block is copied through a locked region using
+	/// the pitch returned by SDL_LockTexture(); the lock is always released.
+	/// Static and target textures use SDL_UpdateTexture().
+	///
+	/// Source formats handled by SDL_ConvertPixels are accepted, including
+	/// packed YUV formats and contiguous YV12, IYUV, NV12 and NV21 source
+	/// blocks. A planar YUV texture used as the destination is rejected by this
+	/// one-pitch overload; use UpdateYUV() or UpdateNV() for those textures.
+	///
+	/// When \p source_format equals the texture format, the original direct
+	/// Update() path is used without conversion.
+	///
+	/// \param[in] rect Rect representing the area to update, or NullOpt to
+	///                 update the entire texture
+	/// \param[in] source_format SDL pixel format of \p pixels
+	/// \param[in] pixels Raw source pixel data for the rectangle
+	/// \param[in] source_pitch Number of bytes in each source row, including
+	///                          padding between lines
+	///
+	/// \returns Reference to self
+	///
+	/// \throws SDL2pp::Exception
+	///
+	/// \see http://wiki.libsdl.org/SDL_ConvertPixels
+	/// \see http://wiki.libsdl.org/SDL_UpdateTexture
+	///
+	////////////////////////////////////////////////////////////
+	Texture& Update(const Optional<Rect>& rect, Uint32 source_format, const void* pixels, int source_pitch);
+
+	////////////////////////////////////////////////////////////
+	/// \brief Update a texture block from pixels in an explicit source format
+	///
+	/// This is a descriptive alias for the format-aware Update() overload.
+	///
+	/// \param[in] rect Rect representing the block to update, or NullOpt to
+	///                 update the entire texture
+	/// \param[in] source_format SDL pixel format of \p pixels
+	/// \param[in] pixels Raw source pixel data for the block
+	/// \param[in] source_pitch Number of bytes in each source row, including
+	///                          padding between lines
+	///
+	/// \returns Reference to self
+	///
+	/// \throws SDL2pp::Exception
+	///
+	////////////////////////////////////////////////////////////
+	Texture& UpdateBlock(const Optional<Rect>& rect, Uint32 source_format, const void* pixels, int source_pitch);
+
+	////////////////////////////////////////////////////////////
+	/// \brief Update a texture rectangle with source pixels in an explicit format
+	///
+	/// This overload keeps the historical Update(rect, pixels, pitch) argument
+	/// order and appends the source pixel format. It behaves identically to the
+	/// format-aware Update() overload with \p source_format in the second argument.
+	///
+	/// \param[in] rect Rect representing the area to update, or NullOpt to
+	///                 update the entire texture
+	/// \param[in] pixels Raw source pixel data for the rectangle
+	/// \param[in] source_pitch Number of bytes in each source row, including
+	///                          padding between lines
+	/// \param[in] source_format SDL pixel format of \p pixels
+	///
+	/// \returns Reference to self
+	///
+	/// \throws SDL2pp::Exception
+	///
+	////////////////////////////////////////////////////////////
+	Texture& Update(const Optional<Rect>& rect, const void* pixels, int source_pitch, Uint32 source_format);
+
+	////////////////////////////////////////////////////////////
+	/// \brief Update a texture block with source pixels in an explicit format
+	///
+	/// Format-last variant of UpdateBlock(rect, source_format, pixels, pitch).
+	///
+	/// \param[in] rect Rect representing the block to update, or NullOpt to
+	///                 update the entire texture
+	/// \param[in] pixels Raw source pixel data for the block
+	/// \param[in] source_pitch Number of bytes in each source row, including
+	///                          padding between lines
+	/// \param[in] source_format SDL pixel format of \p pixels
+	///
+	/// \returns Reference to self
+	///
+	/// \throws SDL2pp::Exception
+	///
+	////////////////////////////////////////////////////////////
+	Texture& UpdateBlock(const Optional<Rect>& rect, const void* pixels, int source_pitch, Uint32 source_format);
 
 	////////////////////////////////////////////////////////////
 	/// \brief Update the given texture rectangle with new pixel data taken from surface

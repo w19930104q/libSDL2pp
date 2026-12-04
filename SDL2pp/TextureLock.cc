@@ -47,7 +47,7 @@ Texture::LockHandle& Texture::LockHandle::operator=(Texture::LockHandle&& other)
 		return *this;
 
 	if (texture_ != nullptr)
-		SDL_UnlockTexture(texture_->Get());
+		Unlock();
 
 	texture_ = other.texture_;
 	pixels_ = other.pixels_;
@@ -61,8 +61,7 @@ Texture::LockHandle& Texture::LockHandle::operator=(Texture::LockHandle&& other)
 }
 
 Texture::LockHandle::~LockHandle() {
-	if (texture_ != nullptr)
-		SDL_UnlockTexture(texture_->Get());
+	Unlock();
 }
 
 void* Texture::LockHandle::GetPixels() const {
@@ -71,6 +70,20 @@ void* Texture::LockHandle::GetPixels() const {
 
 int Texture::LockHandle::GetPitch() const {
 	return pitch_;
+}
+
+void Texture::LockHandle::Unlock() noexcept {
+	if (texture_ == nullptr)
+		return;
+
+	SDL_UnlockTexture(texture_->Get());
+	texture_ = nullptr;
+	pixels_ = nullptr;
+	pitch_ = 0;
+}
+
+bool Texture::LockHandle::IsLocked() const noexcept {
+	return texture_ != nullptr;
 }
 
 }

@@ -2,6 +2,11 @@
 All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](http://semver.org/).
 
+## Unreleased
+### Added
+* `Texture::Update()` overload and `Texture::UpdateBlock()` for partial updates from explicit source pixel formats; conversion is staged before the texture is modified, streaming writes use the locked target pitch, and invalid blocks leave the previous texture contents intact
+* `Texture::LockHandle::Unlock()` and `Texture::LockHandle::IsLocked()` for explicit lock release and state inspection
+
 ## 0.18.1 - 2023-04-17
 ### Fixed
 * Fix SDL2main library link order
