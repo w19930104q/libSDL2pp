@@ -22,6 +22,8 @@
 #ifndef SDL2PP_RWOPS_HH
 #define SDL2PP_RWOPS_HH
 
+#include <cstddef>
+#include <exception>
 #include <string>
 
 #include <SDL_rwops.h>
@@ -46,12 +48,40 @@ namespace SDL2pp {
 ///
 ////////////////////////////////////////////////////////////
 class SDL2PP_EXPORT CustomRWops {
+private:
+	Sint64 last_operation_progress_ = 0;
+
 public:
 	////////////////////////////////////////////////////////////
 	/// \brief Destructor
 	///
 	////////////////////////////////////////////////////////////
 	virtual ~CustomRWops() {}
+
+	////////////////////////////////////////////////////////////
+	/// \brief Reset progress reported for the current operation
+	///
+	////////////////////////////////////////////////////////////
+	void ResetOperationProgress() noexcept {
+		last_operation_progress_ = 0;
+	}
+
+	////////////////////////////////////////////////////////////
+	/// \brief Record the number of bytes processed by the current
+	///        operation before it failed
+	///
+	////////////////////////////////////////////////////////////
+	void SetOperationProgress(Sint64 bytes) noexcept {
+		last_operation_progress_ = bytes;
+	}
+
+	////////////////////////////////////////////////////////////
+	/// \brief Get the number of bytes processed by the last operation
+	///
+	////////////////////////////////////////////////////////////
+	Sint64 GetOperationProgress() const noexcept {
+		return last_operation_progress_;
+	}
 
 	////////////////////////////////////////////////////////////
 	/// \brief Get the size of the data stream
@@ -154,8 +184,22 @@ public:
 ///
 ////////////////////////////////////////////////////////////
 class SDL2PP_EXPORT RWops {
+public:
+	enum class Operation {
+		Size,
+		Seek,
+		Read,
+		Write,
+		Close,
+	};
+
 protected:
 	SDL_RWops* rwops_; ///< Managed SDL_RWops object
+	Sint64 last_operation_progress_ = 0;
+	bool has_failure_ = false;
+	bool is_closed_ = false;
+	Operation failed_operation_ = Operation::Size;
+	std::exception_ptr failure_;
 
 private:
 	static Sint64 StdSizeFuncWrapper(SDL_RWops* context);
@@ -171,6 +215,9 @@ private:
 	static int CustomCloseFuncWrapper(SDL_RWops* context);
 
 	static RWops CheckedCreateStandardRWops(SDL_RWops* sdl_rwops, const char* errmsg);
+	void CaptureFailure(const CustomRWops* custom_rwops, Operation operation) noexcept;
+	void RethrowFailureIfPresent() const;
+	int CloseInternal(bool rethrow_failure);
 
 public:
 	////////////////////////////////////////////////////////////
@@ -303,7 +350,7 @@ public:
 	/// \brief Destructor
 	///
 	////////////////////////////////////////////////////////////
-	~RWops();
+	~RWops() noexcept;
 
 	////////////////////////////////////////////////////////////
 	/// \brief Get pointer to managed SDL_RWops structure
@@ -312,6 +359,39 @@ public:
 	///
 	////////////////////////////////////////////////////////////
 	SDL_RWops* Get() const;
+
+	////////////////////////////////////////////////////////////
+	/// \brief Check whether the last custom operation failed
+	///
+	////////////////////////////////////////////////////////////
+	bool HasFailure() const noexcept;
+
+	////////////////////////////////////////////////////////////
+	/// \brief Get byte progress of the last custom operation
+	///
+	/// For partial reads and writes this is a byte count, even when
+	/// the SDL object-based API cannot return a partial object.
+	///
+	////////////////////////////////////////////////////////////
+	Sint64 LastOperationProgress() const noexcept;
+
+	////////////////////////////////////////////////////////////
+	/// \brief Get the operation that produced the current failure
+	///
+	////////////////////////////////////////////////////////////
+	Operation FailedOperation() const noexcept;
+
+	////////////////////////////////////////////////////////////
+	/// \brief Rethrow the exception stored by the failed operation
+	///
+	////////////////////////////////////////////////////////////
+	void RethrowFailure() const;
+
+	////////////////////////////////////////////////////////////
+	/// \brief Clear the failure state and make the object usable again
+	///
+	////////////////////////////////////////////////////////////
+	void RecoverFromFailure() noexcept;
 
 	////////////////////////////////////////////////////////////
 	/// \brief Close data source

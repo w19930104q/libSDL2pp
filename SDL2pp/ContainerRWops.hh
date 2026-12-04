@@ -56,18 +56,21 @@ protected:
 private:
 	template <class CC>
 	typename std::enable_if<!std::is_const<CC>::value, size_t>::type WriteHelper(const void* ptr, size_t size, size_t num) {
+		ResetOperationProgress();
 		if (position_ + size * num > container_.size())
 			container_.resize(position_ + size * num);
 
 		std::copy(reinterpret_cast<const unsigned char*>(ptr), reinterpret_cast<const unsigned char*>(ptr) + size * num, container_.begin() + position_);
 
 		position_ += size * num;
+		SetOperationProgress(static_cast<Sint64>(size * num));
 
 		return num;
 	}
 
 	template <class CC>
 	typename std::enable_if<std::is_const<CC>::value, size_t>::type WriteHelper(const void*, size_t, size_t) {
+		ResetOperationProgress();
 		SDL_SetError("Can't write to read-only container");
 		return 0;
 	}
@@ -92,6 +95,7 @@ public:
 	///
 	////////////////////////////////////////////////////////////
 	virtual Sint64 Size() override {
+		ResetOperationProgress();
 		return static_cast<Sint64>(container_.size());
 	}
 
@@ -109,6 +113,7 @@ public:
 	///
 	////////////////////////////////////////////////////////////
 	virtual Sint64 Seek(Sint64 offset, int whence) override {
+		ResetOperationProgress();
 		switch (whence) {
 		case RW_SEEK_SET:
 			position_ = static_cast<size_t>(offset);
@@ -139,6 +144,7 @@ public:
 	///
 	////////////////////////////////////////////////////////////
 	virtual size_t Read(void* ptr, size_t size, size_t maxnum) override {
+		ResetOperationProgress();
 		if (position_ + size > container_.size())
 			return 0;
 
@@ -147,6 +153,7 @@ public:
 		std::copy(container_.begin() + position_, container_.begin() + position_ + toread, reinterpret_cast<unsigned char*>(ptr));
 
 		position_ += toread;
+		SetOperationProgress(static_cast<Sint64>(toread));
 
 		return toread / size;
 	}
@@ -181,6 +188,7 @@ public:
 	///
 	////////////////////////////////////////////////////////////
 	virtual int Close() override {
+		ResetOperationProgress();
 		return 0;
 	}
 };

@@ -20,6 +20,7 @@
 */
 
 #include <cassert>
+#include <exception>
 
 #include <SDL2pp/RWops.hh>
 #include <SDL2pp/Exception.hh>
@@ -66,6 +67,7 @@ int RWops::StdCloseFuncWrapper(SDL_RWops* context) {
 
 	SDL_FreeRW(rwops->rwops_);
 	rwops->rwops_ = nullptr;
+	rwops->is_closed_ = true;
 
 	return ret;
 }
@@ -73,29 +75,103 @@ int RWops::StdCloseFuncWrapper(SDL_RWops* context) {
 Sint64 RWops::CustomSizeFuncWrapper(SDL_RWops* context) {
 	assert(context != nullptr);
 	CustomRWops* custom_rwops = reinterpret_cast<CustomRWops*>(context->hidden.unknown.data1);
+	RWops* rwops = reinterpret_cast<RWops*>(context->hidden.unknown.data2);
 	assert(custom_rwops != nullptr);
-	return custom_rwops->Size();
+	assert(rwops != nullptr);
+
+	if (rwops->is_closed_ || rwops->has_failure_) {
+		SDL_SetError("RWops is in a failed state");
+		return -1;
+	}
+
+	custom_rwops->ResetOperationProgress();
+
+	try {
+		Sint64 result = custom_rwops->Size();
+		rwops->last_operation_progress_ = custom_rwops->GetOperationProgress();
+		return result;
+	} catch (...) {
+		rwops->CaptureFailure(custom_rwops, Operation::Size);
+		return -1;
+	}
 }
 
 Sint64 RWops::CustomSeekFuncWrapper(SDL_RWops* context, Sint64 offset, int whence) {
 	assert(context != nullptr);
 	CustomRWops* custom_rwops = reinterpret_cast<CustomRWops*>(context->hidden.unknown.data1);
+	RWops* rwops = reinterpret_cast<RWops*>(context->hidden.unknown.data2);
 	assert(custom_rwops != nullptr);
-	return custom_rwops->Seek(offset, whence);
+	assert(rwops != nullptr);
+
+	if (rwops->is_closed_ || rwops->has_failure_) {
+		SDL_SetError("RWops is in a failed state");
+		return -1;
+	}
+
+	custom_rwops->ResetOperationProgress();
+
+	try {
+		Sint64 result = custom_rwops->Seek(offset, whence);
+		rwops->last_operation_progress_ = custom_rwops->GetOperationProgress();
+		return result;
+	} catch (...) {
+		rwops->CaptureFailure(custom_rwops, Operation::Seek);
+		return -1;
+	}
 }
 
 size_t RWops::CustomReadFuncWrapper(SDL_RWops* context, void *ptr, size_t size, size_t maxnum) {
 	assert(context != nullptr);
 	CustomRWops* custom_rwops = reinterpret_cast<CustomRWops*>(context->hidden.unknown.data1);
+	RWops* rwops = reinterpret_cast<RWops*>(context->hidden.unknown.data2);
 	assert(custom_rwops != nullptr);
-	return custom_rwops->Read(ptr, size, maxnum);
+	assert(rwops != nullptr);
+
+	if (rwops->is_closed_ || rwops->has_failure_) {
+		SDL_SetError("RWops is in a failed state");
+		return 0;
+	}
+
+	custom_rwops->ResetOperationProgress();
+
+	try {
+		size_t result = custom_rwops->Read(ptr, size, maxnum);
+		Sint64 progress = custom_rwops->GetOperationProgress();
+		if (progress == 0)
+			progress = static_cast<Sint64>(result) * static_cast<Sint64>(size);
+		rwops->last_operation_progress_ = progress;
+		return result;
+	} catch (...) {
+		rwops->CaptureFailure(custom_rwops, Operation::Read);
+		return 0;
+	}
 }
 
 size_t RWops::CustomWriteFuncWrapper(SDL_RWops* context, const void *ptr, size_t size, size_t num) {
 	assert(context != nullptr);
 	CustomRWops* custom_rwops = reinterpret_cast<CustomRWops*>(context->hidden.unknown.data1);
+	RWops* rwops = reinterpret_cast<RWops*>(context->hidden.unknown.data2);
 	assert(custom_rwops != nullptr);
-	return custom_rwops->Write(ptr, size, num);
+	assert(rwops != nullptr);
+
+	if (rwops->is_closed_ || rwops->has_failure_) {
+		SDL_SetError("RWops is in a failed state");
+		return 0;
+	}
+
+	custom_rwops->ResetOperationProgress();
+
+	try {
+		size_t result = custom_rwops->Write(ptr, size, num);
+		Sint64 progress = custom_rwops->GetOperationProgress();
+		if (progress == 0)
+			progress = static_cast<Sint64>(result) * static_cast<Sint64>(size);
+		rwops->last_operation_progress_ = progress;
+		return result;
+	} catch (...) {
+		rwops->CaptureFailure(custom_rwops, Operation::Write);
+		return 0;
+	}
 }
 
 int RWops::CustomCloseFuncWrapper(SDL_RWops* context) {
@@ -105,14 +181,52 @@ int RWops::CustomCloseFuncWrapper(SDL_RWops* context) {
 	assert(custom_rwops != nullptr);
 	assert(rwops != nullptr);
 
-	int ret = custom_rwops->Close();
+	custom_rwops->ResetOperationProgress();
 
-	delete custom_rwops;
+	try {
+		int ret = custom_rwops->Close();
+		rwops->last_operation_progress_ = custom_rwops->GetOperationProgress();
 
-	SDL_FreeRW(rwops->rwops_);
-	rwops->rwops_ = nullptr;
+		delete custom_rwops;
 
-	return ret;
+		SDL_FreeRW(rwops->rwops_);
+		rwops->rwops_ = nullptr;
+		rwops->is_closed_ = true;
+
+		return ret;
+	} catch (...) {
+		rwops->CaptureFailure(custom_rwops, Operation::Close);
+
+		delete custom_rwops;
+
+		SDL_FreeRW(rwops->rwops_);
+		rwops->rwops_ = nullptr;
+		rwops->is_closed_ = true;
+
+		return -1;
+	}
+}
+
+void RWops::CaptureFailure(const CustomRWops* custom_rwops, Operation operation) noexcept {
+	if (!has_failure_) {
+		has_failure_ = true;
+		failed_operation_ = operation;
+		failure_ = std::current_exception();
+		if (custom_rwops != nullptr)
+			last_operation_progress_ = custom_rwops->GetOperationProgress();
+		if (!failure_) {
+			try {
+				throw std::runtime_error("Unknown RWops operation failure");
+			} catch (...) {
+				failure_ = std::current_exception();
+			}
+		}
+	}
+}
+
+void RWops::RethrowFailureIfPresent() const {
+	if (has_failure_)
+		std::rethrow_exception(failure_);
 }
 
 RWops RWops::CheckedCreateStandardRWops(SDL_RWops* sdl_rwops, const char* errmsg) {
@@ -160,45 +274,110 @@ RWops::RWops(SDL_RWops* rwops) {
 	rwops_->hidden.unknown.data2 = static_cast<void*>(this);
 }
 
-RWops::RWops(RWops&& other) noexcept : rwops_(other.rwops_) {
+RWops::RWops(RWops&& other) noexcept
+	: rwops_(other.rwops_),
+	  last_operation_progress_(other.last_operation_progress_),
+	  has_failure_(other.has_failure_),
+	  is_closed_(other.is_closed_),
+	  failed_operation_(other.failed_operation_),
+	  failure_(other.failure_) {
 	other.rwops_ = nullptr;
-	rwops_->hidden.unknown.data2 = static_cast<void*>(this);
+	other.last_operation_progress_ = 0;
+	other.has_failure_ = false;
+	other.is_closed_ = false;
+	other.failed_operation_ = Operation::Size;
+	other.failure_ = nullptr;
+	if (rwops_ != nullptr)
+		rwops_->hidden.unknown.data2 = static_cast<void*>(this);
 }
 
 RWops& RWops::operator=(RWops&& other) noexcept {
 	if (&other == this)
 		return *this;
 	if (rwops_ != nullptr)
-		Close();
+		CloseInternal(false);
 	rwops_ = other.rwops_;
-	rwops_->hidden.unknown.data2 = static_cast<void*>(this);
+	last_operation_progress_ = other.last_operation_progress_;
+	has_failure_ = other.has_failure_;
+	is_closed_ = other.is_closed_;
+	failed_operation_ = other.failed_operation_;
+	failure_ = other.failure_;
 	other.rwops_ = nullptr;
+	other.last_operation_progress_ = 0;
+	other.has_failure_ = false;
+	other.is_closed_ = false;
+	other.failed_operation_ = Operation::Size;
+	other.failure_ = nullptr;
+	if (rwops_ != nullptr)
+		rwops_->hidden.unknown.data2 = static_cast<void*>(this);
 	return *this;
 }
 
-RWops::~RWops() {
+RWops::~RWops() noexcept {
 	if (rwops_ != nullptr)
-		Close();
+		CloseInternal(false);
 }
 
 SDL_RWops* RWops::Get() const {
 	return rwops_;
 }
 
+int RWops::CloseInternal(bool rethrow_failure) {
+	if (rwops_ == nullptr || is_closed_) {
+		if (rethrow_failure && !is_closed_)
+			RethrowFailureIfPresent();
+		return 0;
+	}
+
+	int result = SDL_RWclose(rwops_);
+	if (rethrow_failure)
+		RethrowFailureIfPresent();
+	return result;
+}
+
 int RWops::Close() {
-	return SDL_RWclose(rwops_);
+	return CloseInternal(true);
+}
+
+bool RWops::HasFailure() const noexcept {
+	return has_failure_;
+}
+
+Sint64 RWops::LastOperationProgress() const noexcept {
+	return last_operation_progress_;
+}
+
+RWops::Operation RWops::FailedOperation() const noexcept {
+	return failed_operation_;
+}
+
+void RWops::RethrowFailure() const {
+	RethrowFailureIfPresent();
+}
+
+void RWops::RecoverFromFailure() noexcept {
+	has_failure_ = false;
+	failure_ = nullptr;
+	last_operation_progress_ = 0;
+	failed_operation_ = Operation::Size;
 }
 
 size_t RWops::Read(void* ptr, size_t size, size_t maxnum) {
-	return SDL_RWread(rwops_, ptr, size, maxnum);
+	size_t result = SDL_RWread(rwops_, ptr, size, maxnum);
+	RethrowFailureIfPresent();
+	return result;
 }
 
 Sint64 RWops::Seek(Sint64 offset, int whence) {
-	return SDL_RWseek(rwops_, offset, whence);
+	Sint64 result = SDL_RWseek(rwops_, offset, whence);
+	RethrowFailureIfPresent();
+	return result;
 }
 
 size_t RWops::Write(const void* ptr, size_t size, size_t num) {
-	return SDL_RWwrite(rwops_, ptr, size, num);
+	size_t result = SDL_RWwrite(rwops_, ptr, size, num);
+	RethrowFailureIfPresent();
+	return result;
 }
 
 Sint64 RWops::Tell() {
@@ -206,7 +385,9 @@ Sint64 RWops::Tell() {
 }
 
 Sint64 RWops::Size() {
-	return SDL_RWsize(rwops_);
+	Sint64 result = SDL_RWsize(rwops_);
+	RethrowFailureIfPresent();
+	return result;
 }
 
 Uint16 RWops::ReadBE16() {

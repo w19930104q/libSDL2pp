@@ -79,12 +79,32 @@ private:
 
 	template <class SS>
 	typename std::enable_if<std::is_base_of<std::istream, SS>::value, size_t>::type ReadHelper(void* ptr, size_t size, size_t maxnum) {
-		stream_.read(static_cast<char*>(ptr), size * maxnum);
+		ResetOperationProgress();
+		std::streampos position = stream_.tellg();
+		std::streamsize bytes_read = 0;
+		try {
+			stream_.read(static_cast<char*>(ptr), size * maxnum);
+			bytes_read = stream_.gcount();
+		} catch (...) {
+			if (position != std::streampos(-1)) {
+				std::ios_base::iostate exceptions = stream_.exceptions();
+				stream_.exceptions(std::ios_base::goodbit);
+				stream_.clear();
+				std::streampos after = stream_.tellg();
+				stream_.exceptions(exceptions);
+				if (after != std::streampos(-1))
+					SetOperationProgress(static_cast<Sint64>(static_cast<std::streamoff>(after) - static_cast<std::streamoff>(position)));
+			}
+			if (GetOperationProgress() == 0)
+				SetOperationProgress(static_cast<Sint64>(bytes_read));
+			throw;
+		}
 
 		// http://en.cppreference.com/w/cpp/io/streamsize:
 		// "Except in the constructors of std::strstreambuf,
 		// negative values of std::streamsize are never used"
 		size_t nread = static_cast<size_t>(stream_.gcount());
+		SetOperationProgress(static_cast<Sint64>(nread));
 
 		// eof is OK
 		if (stream_.rdstate() == (std::ios_base::eofbit | std::ios_base::failbit))
@@ -114,12 +134,52 @@ private:
 
 	template <class SS>
 	typename std::enable_if<std::is_base_of<std::ostream, SS>::value, size_t>::type WriteHelper(const void* ptr, size_t size, size_t num) {
-		stream_.write(static_cast<const char*>(ptr), size * num);
-		// XXX: there seem to be no reliable way to tell how much
-		// was actually written
-		if (stream_.rdstate() & std::ios_base::badbit)
-			return 0;
-		return num;
+		ResetOperationProgress();
+
+		const char* data = static_cast<const char*>(ptr);
+		size_t completed = 0;
+
+		// Writing object by object lets a faulting streambuf expose a
+		// partial object through LastOperationProgress() while keeping
+		// the SDL object count semantics for completed objects.
+		while (completed < num) {
+			std::streampos position = stream_.tellp();
+
+			try {
+				stream_.write(data + completed * size, static_cast<std::streamsize>(size));
+			} catch (...) {
+				if (position != std::streampos(-1)) {
+					std::ios_base::iostate exceptions = stream_.exceptions();
+					stream_.exceptions(std::ios_base::goodbit);
+					stream_.clear();
+					std::streampos after = stream_.tellp();
+					stream_.exceptions(exceptions);
+					if (after != std::streampos(-1))
+						SetOperationProgress(static_cast<Sint64>(after));
+				}
+				throw;
+			}
+			if (stream_.rdstate() & (std::ios_base::badbit | std::ios_base::failbit)) {
+				if (position != std::streampos(-1)) {
+					std::streampos after = stream_.tellp();
+					if (after != std::streampos(-1) && after != position + static_cast<std::streamoff>(size))
+						SetOperationProgress(static_cast<Sint64>(after));
+				}
+				break;
+			}
+
+			if (position != std::streampos(-1)) {
+				std::streampos after = stream_.tellp();
+				if (after == std::streampos(-1))
+					break;
+				SetOperationProgress(static_cast<Sint64>(after));
+			} else {
+				SetOperationProgress(static_cast<Sint64>((completed + 1) * size));
+			}
+			++completed;
+		}
+
+		return completed;
 	}
 
 	template <class SS>
@@ -129,6 +189,7 @@ private:
 
 	template <class SS>
 	typename std::enable_if<std::is_base_of<std::ostream, SS>::value, int>::type CloseHelper() {
+		ResetOperationProgress();
 		stream_.flush();
 		return (stream_.rdstate() & std::ios_base::badbit) ? -1 : 0;
 	}
@@ -158,14 +219,26 @@ public:
 	///
 	////////////////////////////////////////////////////////////
 	virtual Sint64 Size() override {
-		Sint64 old_pos = TellHelper<S>();
-		if (old_pos == -1) // not seekable?
-			return -1;
-		SeekHelper<S>(0, std::ios_base::end);
-		Sint64 size = TellHelper<S>();
-		SeekHelper<S>(old_pos, std::ios_base::beg);
-		assert(TellHelper<S>() == old_pos); // make sure we're back to where we were
-		return size;
+		ResetOperationProgress();
+		Sint64 old_pos = -1;
+		try {
+			old_pos = TellHelper<S>();
+			if (old_pos == -1) // not seekable?
+				return -1;
+			SeekHelper<S>(0, std::ios_base::end);
+			Sint64 size = TellHelper<S>();
+			SeekHelper<S>(old_pos, std::ios_base::beg);
+			assert(TellHelper<S>() == old_pos); // make sure we're back to where we were
+			return size;
+		} catch (...) {
+			try {
+				if (old_pos != -1)
+					SeekHelper<S>(old_pos, std::ios_base::beg);
+			} catch (...) {
+				// Preserve the original failure.
+			}
+			throw;
+		}
 	}
 
 	////////////////////////////////////////////////////////////
@@ -182,6 +255,7 @@ public:
 	///
 	////////////////////////////////////////////////////////////
 	virtual Sint64 Seek(Sint64 offset, int whence) override {
+		ResetOperationProgress();
 		switch (whence) {
 		case RW_SEEK_SET:
 			SeekHelper<S>(offset, std::ios_base::beg);
