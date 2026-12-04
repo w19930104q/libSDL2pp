@@ -6,6 +6,7 @@ set(CLI_TESTS
 	test_optional
 	test_pointrect
 	test_pointrect_constexpr
+	test_render_target
 	test_rwops
 	test_wav
 )

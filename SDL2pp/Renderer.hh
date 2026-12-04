@@ -24,6 +24,7 @@
 
 #include <SDL_stdinc.h>
 #include <SDL_blendmode.h>
+#include <SDL_version.h>
 
 #include <SDL2pp/Config.hh>
 #include <SDL2pp/Optional.hh>
@@ -34,6 +35,7 @@
 
 struct SDL_RendererInfo;
 struct SDL_Renderer;
+struct SDL_Texture;
 
 namespace SDL2pp {
 
@@ -52,6 +54,58 @@ class Point;
 class SDL2PP_EXPORT Renderer {
 private:
 	SDL_Renderer* renderer_; ///< Managed SDL_Renderer object
+
+public:
+	////////////////////////////////////////////////////////////
+	/// \brief Render target scope
+	///
+	/// Saves the current render target together with its viewport,
+	/// clipping and coordinate transformation, then selects a
+	/// texture target. The saved state is restored when the scope
+	/// ends, including when target scopes are nested or targets are
+	/// used in alternation.
+	///
+	////////////////////////////////////////////////////////////
+	class SDL2PP_EXPORT Target {
+		friend class Renderer;
+
+	private:
+		Renderer* renderer_;
+		SDL_Texture* previous_target_;
+		Rect viewport_;
+		Optional<Rect> clip_rect_;
+		Point logical_size_;
+		float scale_x_;
+		float scale_y_;
+#if SDL_VERSION_ATLEAST(2, 0, 5)
+		bool integer_scale_;
+#endif
+
+	private:
+		Target(Renderer& renderer, Texture& texture);
+
+	public:
+		Target() noexcept;
+		~Target();
+
+		Target(Target&& other) noexcept;
+		Target& operator=(Target&& other) noexcept;
+
+		Target(const Target&) = delete;
+		Target& operator=(const Target&) = delete;
+
+		////////////////////////////////////////////////////////////
+		/// \brief Restore the saved render target and renderer state
+		///
+		/// A second call does nothing. The scope destructor performs
+		/// the same restoration, but swallows errors; this method
+		/// allows callers to observe restoration failures explicitly.
+		///
+		/// \throws SDL2pp::Exception
+		///
+		////////////////////////////////////////////////////////////
+		void Restore();
+	};
 
 public:
 	////////////////////////////////////////////////////////////
@@ -327,6 +381,22 @@ public:
 	///
 	////////////////////////////////////////////////////////////
 	Renderer& SetTarget();
+
+	////////////////////////////////////////////////////////////
+	/// \brief Enter a texture render target and save renderer state
+	///
+	/// The returned scope restores the previous render target as
+	/// well as viewport, clipping and coordinate transformation when
+	/// it is destroyed or Restore() is called.
+	///
+	/// \param[in] texture Target texture
+	///
+	/// \returns Render target scope
+	///
+	/// \throws SDL2pp::Exception
+	///
+	////////////////////////////////////////////////////////////
+	Target EnterTarget(Texture& texture);
 
 	////////////////////////////////////////////////////////////
 	/// \brief Set current render target to specified texture
@@ -620,6 +690,22 @@ public:
 	////////////////////////////////////////////////////////////
 	Renderer& SetLogicalSize(int w, int h);
 
+#if SDL_VERSION_ATLEAST(2, 0, 5)
+	////////////////////////////////////////////////////////////
+	/// \brief Set whether to force integer scales for resolution-independent rendering
+	///
+	/// \param[in] enable Enable or disable integer scaling
+	///
+	/// \returns Reference to self
+	///
+	/// \throws SDL2pp::Exception
+	///
+	/// \see http://wiki.libsdl.org/SDL_RenderSetIntegerScale
+	///
+	////////////////////////////////////////////////////////////
+	Renderer& SetIntegerScale(bool enable = true);
+#endif
+
 	////////////////////////////////////////////////////////////
 	/// \brief Set the drawing scale for rendering on the current target
 	///
@@ -685,6 +771,18 @@ public:
 	///
 	////////////////////////////////////////////////////////////
 	Point GetLogicalSize() const;
+
+#if SDL_VERSION_ATLEAST(2, 0, 5)
+	////////////////////////////////////////////////////////////
+	/// \brief Get whether integer scales are forced
+	///
+	/// \returns True if integer scaling is enabled
+	///
+	/// \see http://wiki.libsdl.org/SDL_RenderGetIntegerScale
+	///
+	////////////////////////////////////////////////////////////
+	bool GetIntegerScale() const;
+#endif
 
 	////////////////////////////////////////////////////////////
 	/// \brief Get device independent width resolution for rendering

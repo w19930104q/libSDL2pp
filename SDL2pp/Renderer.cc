@@ -213,6 +213,135 @@ Renderer& Renderer::SetTarget(Texture& texture) {
 	return *this;
 }
 
+Renderer::Target::Target() noexcept
+	: renderer_(nullptr),
+	  previous_target_(nullptr),
+	  viewport_(),
+	  clip_rect_(NullOpt),
+	  logical_size_(),
+	  scale_x_(1.0f),
+	  scale_y_(1.0f)
+#if SDL_VERSION_ATLEAST(2, 0, 5)
+	  , integer_scale_(false)
+#endif
+{
+}
+
+Renderer::Target::Target(Renderer& renderer, Texture& texture)
+	: renderer_(nullptr),
+	  previous_target_(SDL_GetRenderTarget(renderer.renderer_)),
+	  viewport_(renderer.GetViewport()),
+	  clip_rect_(NullOpt),
+	  logical_size_(renderer.GetLogicalSize()),
+	  scale_x_(renderer.GetXScale()),
+	  scale_y_(renderer.GetYScale())
+#if SDL_VERSION_ATLEAST(2, 0, 5)
+	  , integer_scale_(SDL_RenderGetIntegerScale(renderer.renderer_) == SDL_TRUE)
+#endif
+{
+	SDL_Rect clip_rect;
+	SDL_RenderGetClipRect(renderer.renderer_, &clip_rect);
+	if (!SDL_RectEmpty(&clip_rect))
+		clip_rect_ = Rect(clip_rect);
+
+	if (SDL_SetRenderTarget(renderer.renderer_, texture.Get()) != 0)
+		throw Exception("SDL_SetRenderTarget");
+
+	renderer_ = &renderer;
+}
+
+Renderer::Target::~Target() {
+	if (renderer_ != nullptr) {
+		try {
+			Restore();
+		} catch (...) {
+			// Destructors must not throw. The explicit Restore()
+			// method is available when restoration errors must be
+			// observed by the caller.
+		}
+	}
+}
+
+Renderer::Target::Target(Target&& other) noexcept
+	: renderer_(other.renderer_),
+	  previous_target_(other.previous_target_),
+	  viewport_(other.viewport_),
+	  clip_rect_(other.clip_rect_),
+	  logical_size_(other.logical_size_),
+	  scale_x_(other.scale_x_),
+	  scale_y_(other.scale_y_)
+#if SDL_VERSION_ATLEAST(2, 0, 5)
+	  , integer_scale_(other.integer_scale_)
+#endif
+{
+	other.renderer_ = nullptr;
+	other.previous_target_ = nullptr;
+}
+
+Renderer::Target& Renderer::Target::operator=(Target&& other) noexcept {
+	if (&other == this)
+		return *this;
+
+	if (renderer_ != nullptr) {
+		try {
+			Restore();
+		} catch (...) {
+			// Keep move assignment noexcept; use Restore() before
+			// moving when restoration errors must be observed.
+		}
+	}
+
+	renderer_ = other.renderer_;
+	previous_target_ = other.previous_target_;
+	viewport_ = other.viewport_;
+	clip_rect_ = other.clip_rect_;
+	logical_size_ = other.logical_size_;
+	scale_x_ = other.scale_x_;
+	scale_y_ = other.scale_y_;
+#if SDL_VERSION_ATLEAST(2, 0, 5)
+	integer_scale_ = other.integer_scale_;
+#endif
+
+	other.renderer_ = nullptr;
+	other.previous_target_ = nullptr;
+
+	return *this;
+}
+
+void Renderer::Target::Restore() {
+	if (renderer_ == nullptr)
+		return;
+
+	Renderer* renderer = renderer_;
+
+	if (SDL_SetRenderTarget(renderer_->renderer_, previous_target_) != 0)
+		throw Exception("SDL_SetRenderTarget");
+
+#if SDL_VERSION_ATLEAST(2, 0, 5)
+	if (SDL_RenderSetIntegerScale(renderer->renderer_, integer_scale_ ? SDL_TRUE : SDL_FALSE) != 0)
+		throw Exception("SDL_RenderSetIntegerScale");
+#endif
+
+	if (SDL_RenderSetLogicalSize(renderer->renderer_, logical_size_.x, logical_size_.y) != 0)
+		throw Exception("SDL_RenderSetLogicalSize");
+
+	if (SDL_RenderSetScale(renderer->renderer_, scale_x_, scale_y_) != 0)
+		throw Exception("SDL_RenderSetScale");
+
+	if (SDL_RenderSetViewport(renderer->renderer_, &viewport_) != 0)
+		throw Exception("SDL_RenderSetViewport");
+
+	if (SDL_RenderSetClipRect(renderer->renderer_, clip_rect_ ? &*clip_rect_ : nullptr) != 0)
+		throw Exception("SDL_RenderSetClipRect");
+
+	renderer_ = nullptr;
+	previous_target_ = nullptr;
+}
+
+Renderer::Target Renderer::EnterTarget(Texture& texture) {
+	return Target(*this, texture);
+}
+
 Renderer& Renderer::SetDrawBlendMode(SDL_BlendMode blendMode) {
 	if (SDL_SetRenderDrawBlendMode(renderer_, blendMode) != 0)
 		throw Exception("SDL_SetRenderDrawBlendMode");
@@ -342,6 +471,14 @@ Renderer& Renderer::SetLogicalSize(int w, int h) {
 	return *this;
 }
 
+#if SDL_VERSION_ATLEAST(2, 0, 5)
+Renderer& Renderer::SetIntegerScale(bool enable) {
+	if (SDL_RenderSetIntegerScale(renderer_, enable ? SDL_TRUE : SDL_FALSE) != 0)
+		throw Exception("SDL_RenderSetIntegerScale");
+	return *this;
+}
+#endif
+
 Renderer& Renderer::SetScale(float scaleX, float scaleY) {
 	if (SDL_RenderSetScale(renderer_, scaleX, scaleY) != 0)
 		throw Exception("SDL_RenderSetScale");
@@ -373,6 +510,12 @@ Point Renderer::GetLogicalSize() const {
 	SDL_RenderGetLogicalSize(renderer_, &w, &h);
 	return Point(w, h);
 }
+
+#if SDL_VERSION_ATLEAST(2, 0, 5)
+bool Renderer::GetIntegerScale() const {
+	return SDL_RenderGetIntegerScale(renderer_) == SDL_TRUE;
+}
+#endif
 
 int Renderer::GetLogicalWidth() const {
 	int w;

@@ -2,6 +2,10 @@
 All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](http://semver.org/).
 
+## Unreleased
+### Added
+* `Renderer::Target` RAII scope which saves and restores the render target, viewport, clip rectangle, logical size, scale and integer scale across nested offscreen rendering
+
 ## 0.18.1 - 2023-04-17
 ### Fixed
 * Fix SDL2main library link order
